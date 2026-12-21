@@ -6,11 +6,15 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +25,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +53,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
@@ -58,7 +66,31 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+enum class AppTab(val label: String, val icon: ImageVector) {
+    SONGS("Songs", Icons.Rounded.MusicNote),
+    PLAYLISTS("Playlists", Icons.Rounded.PlaylistPlay),
+    FAVORITES("Favorites", Icons.Rounded.FavoriteBorder),
+    EQUALIZER("Equalizer", Icons.Rounded.Tune)
+}
+
+private val BgObsidian = Color(0xFF0A0A0F)
+private val CardDark = Color(0xFF12121A)
+private val BorderSubtle = Color.White.copy(alpha = 0.08f)
+private val BrandPurple = Color(0xFF7B61FF)
+private val BrandCyan = Color(0xFF28D8E6)
+private val AccentPink = Color(0xFFFF5F7E)
+private val WarmOrange = Color(0xFFFF981A)
+private val WarmPink = Color(0xFFFA4E88)
+
+private val TileGradients = listOf(
+    listOf(Color(0xFFFF981A), Color(0xFFFA4E88)), // Orange -> Pink
+    listOf(Color(0xFF5E60CE), Color(0xFF4EA8DE)), // Blue -> Cyan
+    listOf(Color(0xFFC77DFF), Color(0xFF7B2CBF)), // Purple
+    listOf(Color(0xFF2EC4B6), Color(0xFF009688)), // Teal / Green
+    listOf(Color(0xFF6C63FF), Color(0xFF3A86FF)), // Indigo
+    listOf(Color(0xFF56CFE1), Color(0xFF5E60CE))  // Cyan -> Blue
+)
+
 @Composable
 fun PulsePlayApp() {
     val context = LocalContext.current
@@ -77,27 +109,31 @@ fun PulsePlayApp() {
     }
 
     var tracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
+    var favoriteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var hiddenIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var currentTab by remember { mutableStateOf(AppTab.SONGS) }
+    var showNowPlaying by remember { mutableStateOf(false) }
+
     var currentTrackIndex by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var showLibrary by remember { mutableStateOf(false) }
+    var isShuffle by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_ALL) }
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
+
+    val eqBands = remember { mutableStateListOf(0.5f, 0.6f, 0.5f, 0.65f, 0.7f) }
+    val eqLabels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasPermission = granted
-    }
+    ) { granted -> hasPermission = granted }
 
-    // Ask for permission on first launch
     LaunchedEffect(Unit) {
-        if (!hasPermission) {
-            permissionLauncher.launch(audioPermission)
-        }
+        if (!hasPermission) permissionLauncher.launch(audioPermission)
     }
 
-    // Scan local audio files when permission is granted
     LaunchedEffect(hasPermission) {
         if (hasPermission) {
             tracks = AudioScanner.getLocalTracks(context)
@@ -114,12 +150,10 @@ fun PulsePlayApp() {
         controllerFuture.addListener({
             val controller = controllerFuture.get()
             mediaController = controller
-
             controller.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
                 }
-
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     currentTrackIndex = controller.currentMediaItemIndex
                     durationMs = controller.duration.coerceAtLeast(0L)
@@ -127,16 +161,18 @@ fun PulsePlayApp() {
             })
         }, MoreExecutors.directExecutor())
 
-        onDispose {
-            MediaController.releaseFuture(controllerFuture)
-        }
+        onDispose { MediaController.releaseFuture(controllerFuture) }
     }
 
-    // Load scanned tracks into ExoPlayer playlist
-    LaunchedEffect(tracks, mediaController) {
+    // Load tracks into ExoPlayer
+    val visibleTracks = remember(tracks, hiddenIds) {
+        tracks.filter { it.id !in hiddenIds }
+    }
+
+    LaunchedEffect(visibleTracks, mediaController) {
         val controller = mediaController ?: return@LaunchedEffect
-        if (tracks.isNotEmpty() && controller.mediaItemCount == 0) {
-            val mediaItems = tracks.map { track ->
+        if (visibleTracks.isNotEmpty() && controller.mediaItemCount == 0) {
+            val mediaItems = visibleTracks.map { track ->
                 MediaItem.Builder()
                     .setUri(track.uri)
                     .setMediaMetadata(
@@ -149,11 +185,11 @@ fun PulsePlayApp() {
             }
             controller.setMediaItems(mediaItems)
             controller.prepare()
-            durationMs = tracks.first().durationMs
+            durationMs = visibleTracks.first().durationMs
         }
     }
 
-    // Update timeline progress every 300ms
+    // Timeline tick
     LaunchedEffect(isPlaying, mediaController) {
         while (true) {
             mediaController?.let {
@@ -164,43 +200,684 @@ fun PulsePlayApp() {
         }
     }
 
-    val currentTrack = tracks.getOrNull(currentTrackIndex)
+    val currentTrack = visibleTracks.getOrNull(currentTrackIndex)
     val progress = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
-    val obsidianBg = Color(0xFF070709)
-    val accentCyan = Color(0xFF00E5FF)
-    val accentViolet = Color(0xFF7C4DFF)
-    val glassSurface = Color.White.copy(alpha = 0.06f)
-    val glassBorder = Color.White.copy(alpha = 0.12f)
+    // Handle hardware back button inside Now Playing
+    BackHandler(enabled = showNowPlaying) {
+        showNowPlaying = false
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(obsidianBg)
+            .background(BgObsidian)
     ) {
-        // Ambient Flagship Glow Backdrop
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            // Top Header (matches PulsePlay screenshot)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.linearGradient(listOf(BrandPurple, BrandCyan))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "PulsePlay",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "PulsePlay",
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // + Import Music Gradient Pill
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Brush.horizontalGradient(listOf(BrandPurple, BrandCyan)))
+                        .clickable {
+                            if (!hasPermission) {
+                                permissionLauncher.launch(audioPermission)
+                            } else {
+                                tracks = AudioScanner.getLocalTracks(context)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Import Music",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Tab Content
+            Box(modifier = Modifier.weight(1f)) {
+                when (currentTab) {
+                    AppTab.SONGS -> {
+                        val filtered = visibleTracks.filter {
+                            searchQuery.isBlank() ||
+                                it.title.contains(searchQuery, ignoreCase = true) ||
+                                it.artist.contains(searchQuery, ignoreCase = true)
+                        }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Search Bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(CardDark)
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(50))
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = LocalTextStyle.current.copy(
+                                        color = Color.White,
+                                        fontSize = 14.sp
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                    decorationBox = { inner ->
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                "Search songs, artists...",
+                                                color = Color.White.copy(alpha = 0.4f),
+                                                fontSize = 14.sp
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                )
+                            }
+
+                            // LIBRARY (N) + Play All
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "LIBRARY (${filtered.size})",
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.sp
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            if (visibleTracks.isNotEmpty()) {
+                                                currentTrackIndex = 0
+                                                mediaController?.seekTo(0, 0L)
+                                                mediaController?.play()
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "Play All",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            TrackList(
+                                tracks = filtered,
+                                currentTrackId = currentTrack?.id,
+                                isPlaying = isPlaying,
+                                favoriteIds = favoriteIds,
+                                onTrackClick = { track ->
+                                    val idx = visibleTracks.indexOfFirst { it.id == track.id }
+                                    if (idx >= 0) {
+                                        currentTrackIndex = idx
+                                        mediaController?.seekTo(idx, 0L)
+                                        mediaController?.play()
+                                    }
+                                },
+                                onToggleFavorite = { id ->
+                                    favoriteIds = if (id in favoriteIds) favoriteIds - id else favoriteIds + id
+                                },
+                                onDelete = { id ->
+                                    hiddenIds = hiddenIds + id
+                                }
+                            )
+                        }
+                    }
+
+                    AppTab.FAVORITES -> {
+                        val favs = visibleTracks.filter { it.id in favoriteIds }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = "FAVORITES (${favs.size})",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                            if (favs.isEmpty()) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "Tap the heart on any song to add it here.",
+                                        color = Color.White.copy(alpha = 0.45f),
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            } else {
+                                TrackList(
+                                    tracks = favs,
+                                    currentTrackId = currentTrack?.id,
+                                    isPlaying = isPlaying,
+                                    favoriteIds = favoriteIds,
+                                    onTrackClick = { track ->
+                                        val idx = visibleTracks.indexOfFirst { it.id == track.id }
+                                        if (idx >= 0) {
+                                            currentTrackIndex = idx
+                                            mediaController?.seekTo(idx, 0L)
+                                            mediaController?.play()
+                                        }
+                                    },
+                                    onToggleFavorite = { id ->
+                                        favoriteIds = if (id in favoriteIds) favoriteIds - id else favoriteIds + id
+                                    },
+                                    onDelete = { id ->
+                                        hiddenIds = hiddenIds + id
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    AppTab.PLAYLISTS -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp)
+                        ) {
+                            Text(
+                                text = "PLAYLISTS",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.sp,
+                                modifier = Modifier.padding(bottom = 14.dp)
+                            )
+                            PlaylistCard(
+                                title = "All Local Tracks",
+                                subtitle = "${visibleTracks.size} songs • Offline",
+                                gradient = TileGradients[1],
+                                onClick = { currentTab = AppTab.SONGS }
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            PlaylistCard(
+                                title = "Favorites",
+                                subtitle = "${favoriteIds.size} songs • Loved",
+                                gradient = TileGradients[0],
+                                onClick = { currentTab = AppTab.FAVORITES }
+                            )
+                        }
+                    }
+
+                    AppTab.EQUALIZER -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(20.dp)
+                        ) {
+                            Text(
+                                text = "5-BAND EQUALIZER",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.sp
+                            )
+                            Spacer(modifier = Modifier.height(24.dp))
+                            eqLabels.forEachIndexed { idx, label ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = Color.White.copy(alpha = 0.7f),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.width(56.dp)
+                                    )
+                                    Slider(
+                                        value = eqBands[idx],
+                                        onValueChange = { eqBands[idx] = it },
+                                        modifier = Modifier.weight(1f),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = BrandCyan,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.12f)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Floating Mini-Player (docked above bottom nav)
+            if (currentTrack != null) {
+                MiniPlayerBar(
+                    track = currentTrack,
+                    isPlaying = isPlaying,
+                    progress = progress,
+                    onClick = { showNowPlaying = true },
+                    onPlayPause = {
+                        mediaController?.let { if (it.isPlaying) it.pause() else it.play() }
+                    }
+                )
+            }
+
+            // Bottom 4-Tab Navigation Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0A0A0F))
+                    .border(width = 0.5.dp, color = BorderSubtle)
+                    .navigationBarsPadding()
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppTab.entries.forEach { tab ->
+                    val selected = tab == currentTab
+                    Column(
+                        modifier = Modifier
+                            .clickable { currentTab = tab }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (selected) Color.White else Color.White.copy(alpha = 0.45f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = tab.label,
+                            color = if (selected) Color.White else Color.White.copy(alpha = 0.45f),
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+        }
+
+        // Full Now Playing Overlay
+        AnimatedVisibility(
+            visible = showNowPlaying && currentTrack != null,
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it })
+        ) {
+            if (currentTrack != null) {
+                NowPlayingScreen(
+                    track = currentTrack,
+                    isPlaying = isPlaying,
+                    isFavorite = currentTrack.id in favoriteIds,
+                    progress = progress,
+                    currentPositionMs = currentPositionMs,
+                    durationMs = durationMs,
+                    isShuffle = isShuffle,
+                    repeatMode = repeatMode,
+                    onClose = { showNowPlaying = false },
+                    onToggleFavorite = {
+                        favoriteIds = if (currentTrack.id in favoriteIds) {
+                            favoriteIds - currentTrack.id
+                        } else {
+                            favoriteIds + currentTrack.id
+                        }
+                    },
+                    onSeek = { ratio ->
+                        val ms = (ratio * durationMs).toLong()
+                        currentPositionMs = ms
+                        mediaController?.seekTo(ms)
+                    },
+                    onPlayPause = {
+                        mediaController?.let { if (it.isPlaying) it.pause() else it.play() }
+                    },
+                    onPrev = { mediaController?.seekToPreviousMediaItem() },
+                    onNext = { mediaController?.seekToNextMediaItem() },
+                    onToggleShuffle = {
+                        isShuffle = !isShuffle
+                        mediaController?.shuffleModeEnabled = isShuffle
+                    },
+                    onToggleRepeat = {
+                        repeatMode = if (repeatMode == Player.REPEAT_MODE_ALL) {
+                            Player.REPEAT_MODE_ONE
+                        } else {
+                            Player.REPEAT_MODE_ALL
+                        }
+                        mediaController?.repeatMode = repeatMode
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackList(
+    tracks: List<AudioTrack>,
+    currentTrackId: Long?,
+    isPlaying: Boolean,
+    favoriteIds: Set<Long>,
+    onTrackClick: (AudioTrack) -> Unit,
+    onToggleFavorite: (Long) -> Unit,
+    onDelete: (Long) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        itemsIndexed(tracks, key = { _, t -> t.id }) { _, track ->
+            val isCurrent = track.id == currentTrackId
+            val isFav = track.id in favoriteIds
+            val gradient = TileGradients[abs(track.title.hashCode()) % TileGradients.size]
+            val initial = track.title.firstOrNull()?.uppercase() ?: "♪"
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (isCurrent) Color(0xFF1A192D) else CardDark)
+                    .border(
+                        width = if (isCurrent) 1.dp else 0.5.dp,
+                        color = if (isCurrent) BrandPurple.copy(alpha = 0.65f) else BorderSubtle,
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .clickable { onTrackClick(track) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Colorful Letter Gradient Tile
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Brush.linearGradient(gradient)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = if (isCurrent) Color(0xFF9E8CFF) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Local Audio • Offline File",
+                        color = Color.White.copy(alpha = 0.5f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = { onToggleFavorite(track.id) },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = "Favorite",
+                        tint = if (isFav) AccentPink else Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onDelete(track.id) },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Hide",
+                        tint = Color.White.copy(alpha = 0.45f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlaylistCard(
+    title: String,
+    subtitle: String,
+    gradient: List<Color>,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CardDark)
+            .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(
             modifier = Modifier
-                .size(340.dp)
+                .size(48.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(Brush.linearGradient(gradient)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = Color.White)
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column {
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(subtitle, color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+fun MiniPlayerBar(
+    track: AudioTrack,
+    isPlaying: Boolean,
+    progress: Float,
+    onClick: () -> Unit,
+    onPlayPause: () -> Unit
+) {
+    val gradient = TileGradients[abs(track.title.hashCode()) % TileGradients.size]
+    val initial = track.title.firstOrNull()?.uppercase() ?: "♪"
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF151521))
+            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp))
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(gradient)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Local Audio • Offline File",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(BrandPurple, BrandCyan)))
+                    .clickable { onPlayPause() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = "Play/Pause",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        // Bottom thin progress bar
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(progress)
+                .height(2.5.dp)
+                .background(Brush.horizontalGradient(listOf(BrandPurple, BrandCyan)))
+        )
+    }
+}
+
+@Composable
+fun NowPlayingScreen(
+    track: AudioTrack,
+    isPlaying: Boolean,
+    isFavorite: Boolean,
+    progress: Float,
+    currentPositionMs: Long,
+    durationMs: Long,
+    isShuffle: Boolean,
+    repeatMode: Int,
+    onClose: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onPlayPause: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onToggleRepeat: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0C0A0F))
+    ) {
+        // Warm Ambient Backdrop Glow (matching screenshot)
+        Box(
+            modifier = Modifier
+                .size(380.dp)
                 .align(Alignment.TopCenter)
-                .offset(y = 60.dp)
-                .blur(120.dp)
+                .offset(y = (-40).dp)
+                .blur(130.dp)
                 .background(
                     Brush.radialGradient(
-                        listOf(accentViolet.copy(alpha = 0.45f), Color.Transparent)
+                        listOf(WarmOrange.copy(alpha = 0.35f), Color.Transparent)
                     ),
                     shape = CircleShape
                 )
         )
         Box(
             modifier = Modifier
-                .size(280.dp)
-                .align(Alignment.CenterEnd)
-                .offset(x = 60.dp, y = (-40).dp)
-                .blur(110.dp)
+                .size(320.dp)
+                .align(Alignment.BottomCenter)
+                .offset(y = (-60).dp)
+                .blur(130.dp)
                 .background(
                     Brush.radialGradient(
-                        listOf(accentCyan.copy(alpha = 0.28f), Color.Transparent)
+                        listOf(WarmPink.copy(alpha = 0.25f), Color.Transparent)
                     ),
                     shape = CircleShape
                 )
@@ -211,329 +888,244 @@ fun PulsePlayApp() {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 24.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Bar
+            // Top Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = { showLibrary = true },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(glassSurface)
-                        .border(1.dp, glassBorder, CircleShape)
-                ) {
+                IconButton(onClick = onClose) {
                     Icon(
-                        Icons.Rounded.QueueMusic,
-                        contentDescription = "Library",
-                        tint = Color.White
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
                     )
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "PULSEPLAY",
-                        color = accentCyan,
+                        text = "NOW PLAYING",
+                        color = Color.White.copy(alpha = 0.6f),
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 3.sp
+                        letterSpacing = 2.sp
                     )
                     Text(
-                        text = if (tracks.isNotEmpty()) "${tracks.size} Songs Found" else "Now Playing",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 12.sp
+                        text = "Local Library",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                IconButton(
-                    onClick = {
-                        if (!hasPermission) {
-                            permissionLauncher.launch(audioPermission)
-                        } else {
-                            tracks = AudioScanner.getLocalTracks(context)
-                        }
-                    },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(glassSurface)
-                        .border(1.dp, glassBorder, CircleShape)
-                ) {
+                IconButton(onClick = onClose) {
                     Icon(
-                        Icons.Rounded.Refresh,
-                        contentDescription = "Rescan",
-                        tint = Color.White
+                        Icons.Rounded.Add,
+                        contentDescription = "Add",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(36.dp))
+            Spacer(modifier = Modifier.height(34.dp))
 
-            // Glassmorphic Album Art Card
+            // Large Rounded-Square Warm Gradient Album Card
             Box(
                 modifier = Modifier
-                    .size(290.dp)
-                    .clip(RoundedCornerShape(32.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF1A1B2E), Color(0xFF0E0F1A))
-                        )
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.04f))
-                        ),
-                        RoundedCornerShape(32.dp)
-                    ),
+                    .size(285.dp)
+                    .clip(RoundedCornerShape(34.dp))
+                    .background(Brush.linearGradient(listOf(WarmOrange, WarmPink))),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    tint = accentCyan.copy(alpha = 0.85f),
-                    modifier = Modifier.size(96.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(195.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(64.dp)
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(26.dp))
 
-            // Live Spectrum Visualizer
+            // Orange-to-Pink Spectrum Visualizer
             SpectrumVisualizer(
                 isPlaying = isPlaying,
-                accentStart = accentCyan,
-                accentEnd = accentViolet,
+                accentStart = WarmOrange,
+                accentEnd = WarmPink,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
-                    .padding(horizontal = 8.dp)
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Track Info
+            // Track Info + Heart
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = currentTrack?.title ?: if (hasPermission) "No Songs Found" else "Grant Audio Permission",
+                        text = track.title,
                         color = Color.White,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = currentTrack?.artist ?: "Tap Library to browse your music",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Local Audio • Offline File",
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 13.sp
                     )
                 }
 
-                IconButton(onClick = { showLibrary = true }) {
+                IconButton(onClick = onToggleFavorite) {
                     Icon(
-                        Icons.Rounded.LibraryMusic,
-                        contentDescription = "Open Library",
-                        tint = Color.White.copy(alpha = 0.8f)
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = "Favorite",
+                        tint = if (isFavorite) AccentPink else Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Progress Slider
             Slider(
                 value = progress,
-                onValueChange = { newValue ->
-                    val seekMs = (newValue * durationMs).toLong()
-                    currentPositionMs = seekMs
-                    mediaController?.seekTo(seekMs)
-                },
+                onValueChange = onSeek,
                 colors = SliderDefaults.colors(
                     thumbColor = Color.White,
-                    activeTrackColor = accentCyan,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
                 )
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(formatTime(currentPositionMs), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
-                Text(formatTime(durationMs), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+                Text(formatTime(currentPositionMs), color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
+                Text(formatTime(durationMs), color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            // Transport Controls Glass Pill
+            // Main Transport Row
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(40.dp))
-                    .background(glassSurface)
-                    .border(1.dp, glassBorder, RoundedCornerShape(40.dp))
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Rounded.Shuffle,
-                    contentDescription = "Shuffle",
-                    tint = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable {
-                            mediaController?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
-                        }
-                )
-                Icon(
-                    Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clickable { mediaController?.seekToPreviousMediaItem() }
-                )
-
-                // Play / Pause Button
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(
+                        Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (isShuffle) BrandCyan else Color.White.copy(alpha = 0.75f),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                IconButton(onClick = onPrev) {
+                    Icon(
+                        Icons.Rounded.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(accentCyan, accentViolet)))
-                        .clickable {
-                            mediaController?.let {
-                                if (it.isPlaying) it.pause() else it.play()
-                            }
-                        },
+                        .background(Brush.linearGradient(listOf(BrandPurple, BrandCyan)))
+                        .clickable { onPlayPause() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "Play/Pause",
-                        tint = Color.Black,
+                        tint = Color.White,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = "Next",
+                        tint = Color.White,
                         modifier = Modifier.size(34.dp)
                     )
                 }
-
-                Icon(
-                    Icons.Rounded.SkipNext,
-                    contentDescription = "Next",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clickable { mediaController?.seekToNextMediaItem() }
-                )
-                Icon(
-                    Icons.Rounded.Repeat,
-                    contentDescription = "Repeat",
-                    tint = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable {
-                            mediaController?.let {
-                                it.repeatMode = if (it.repeatMode == Player.REPEAT_MODE_ALL) {
-                                    Player.REPEAT_MODE_ONE
-                                } else {
-                                    Player.REPEAT_MODE_ALL
-                                }
-                            }
-                        }
-                )
-            }
-        }
-
-        // Library Bottom Sheet
-        if (showLibrary) {
-            ModalBottomSheet(
-                onDismissRequest = { showLibrary = false },
-                containerColor = Color(0xFF0E0F14),
-                contentColor = Color.White
-            ) {
-                Text(
-                    text = "Your Library (${tracks.size})",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                )
-                if (tracks.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (hasPermission) "No music files found on device." else "Please allow audio permission to load songs.",
-                            color = Color.White.copy(alpha = 0.6f)
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp)
-                    ) {
-                        itemsIndexed(tracks) { index, track ->
-                            val isCurrent = index == currentTrackIndex
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        currentTrackIndex = index
-                                        mediaController?.seekTo(index, 0L)
-                                        mediaController?.play()
-                                        showLibrary = false
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (isCurrent && isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = if (isCurrent) accentCyan else Color.White.copy(alpha = 0.5f),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        color = if (isCurrent) accentCyan else Color.White,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = track.artist,
-                                        color = Color.White.copy(alpha = 0.55f),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = formatTime(track.durationMs),
-                                    color = Color.White.copy(alpha = 0.45f),
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    }
+                IconButton(onClick = onToggleRepeat) {
+                    Icon(
+                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = "Repeat",
+                        tint = BrandCyan,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
-                Spacer(modifier = Modifier.height(24.dp))
             }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            // Bottom Glass Pill Actions (Timer, Lyrics, Queue)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                GlassActionPill(icon = Icons.Rounded.DarkMode, label = "Timer") {}
+                GlassActionPill(icon = Icons.Rounded.Subject, label = "Lyrics") {}
+                GlassActionPill(icon = Icons.Rounded.QueueMusic, label = "Queue", onClick = onClose)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+fun GlassActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = Color.White.copy(alpha = 0.8f),
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.9f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -563,17 +1155,17 @@ fun SpectrumVisualizer(
     )
 
     Canvas(modifier = modifier) {
-        val barCount = 28
-        val totalGap = size.width * 0.42f
+        val barCount = 30
+        val totalGap = size.width * 0.45f
         val barWidth = (size.width - totalGap) / barCount
         val gapWidth = totalGap / (barCount - 1)
         val brush = Brush.horizontalGradient(listOf(accentStart, accentEnd))
 
         for (i in 0 until barCount) {
             val wave = if (isPlaying) {
-                (sin(phase + i * 0.55f) * 0.5f + 0.5f) * 0.85f + 0.15f
+                (sin(phase + i * 0.55f) * 0.5f + 0.5f) * 0.82f + 0.18f
             } else {
-                0.15f
+                0.18f
             }
             val barHeight = size.height * wave
             val x = i * (barWidth + gapWidth)
