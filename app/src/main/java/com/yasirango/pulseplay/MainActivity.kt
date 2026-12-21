@@ -783,7 +783,7 @@ fun PulsePlayApp() {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                 )
                 LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
-                    itemsIndexed(visibleTracks) { idx, track ->
+                    itemsIndexed(visibleTracks) { idx: Int, track: AudioTrack ->
                         val isCurrent = idx == currentTrackIndex
                         Row(
                             modifier = Modifier
@@ -890,7 +890,10 @@ fun TrackList(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        itemsIndexed(tracks, key = { _, t -> t.id }) { _, track ->
+        itemsIndexed(
+            items = tracks,
+            key = { _: Int, t: AudioTrack -> t.id }
+        ) { _: Int, track: AudioTrack ->
             val isCurrent = track.id == currentTrackId
             val isFav = track.id in favoriteIds
             val gradient = TileGradients[abs(track.title.hashCode()) % TileGradients.size]
