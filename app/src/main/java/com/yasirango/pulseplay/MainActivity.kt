@@ -114,7 +114,7 @@ fun PulsePlayApp() {
     var tracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
     var favoriteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var hiddenIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var playlists by remember { mutableStateOf(mapoF("chill vibes" to setOf<long>())) }
+    var playlists by remember { mutableStateOf(mapOf("Chill Vibes" to setOf<Long>())) }
     var selectedPlaylist by remember { mutableStateOf<String?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
