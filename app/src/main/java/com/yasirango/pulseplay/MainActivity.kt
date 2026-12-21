@@ -83,14 +83,15 @@ private val BrandCyan = Color(0xFF28D8E6)
 private val AccentPink = Color(0xFFFF5F7E)
 private val WarmOrange = Color(0xFFFF981A)
 private val WarmPink = Color(0xFFFA4E88)
+private val GlassHighlightText = Color(0xFF7CEEF7)
 
 private val TileGradients = listOf(
-    listOf(Color(0xFFFF981A), Color(0xFFFA4E88)),
-    listOf(Color(0xFF5E60CE), Color(0xFF4EA8DE)),
-    listOf(Color(0xFFC77DFF), Color(0xFF7B2CBF)),
-    listOf(Color(0xFF2EC4B6), Color(0xFF009688)),
-    listOf(Color(0xFF6C63FF), Color(0xFF3A86FF)),
-    listOf(Color(0xFF56CFE1), Color(0xFF5E60CE))
+    listOf(Color(0xFF28D8E6).copy(alpha = 0.28f), Color(0xFF0077B6).copy(alpha = 0.28f)), // Aqua glass
+    listOf(Color(0xFF7B61FF).copy(alpha = 0.30f), Color(0xFF4EA8DE).copy(alpha = 0.28f)), // Ice indigo
+    listOf(Color(0xFF2EC4B6).copy(alpha = 0.28f), Color(0xFF0B3C5D).copy(alpha = 0.32f)), // Deep teal glass
+    listOf(Color(0xFFFFFFFF).copy(alpha = 0.16f), Color(0xFF90E0EF).copy(alpha = 0.18f)), // Clear frosted glass
+    listOf(Color(0xFFFF981A).copy(alpha = 0.28f), Color(0xFFFA4E88).copy(alpha = 0.26f)), // Warm rose glass
+    listOf(Color(0xFFC77DFF).copy(alpha = 0.28f), Color(0xFF5E60CE).copy(alpha = 0.28f))  // Mist violet
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -903,10 +904,21 @@ fun TrackList(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(if (isCurrent) Color(0xFF1A192D) else CardDark)
+                    .background(
+                        if (isCurrent) {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.14f),
+                                    BrandCyan.copy(alpha = 0.08f)
+                                )
+                            )
+                        } else {
+                            Brush.linearGradient(listOf(CardDark, CardDark))
+                        }
+                    )
                     .border(
                         width = if (isCurrent) 1.dp else 0.5.dp,
-                        color = if (isCurrent) BrandPurple.copy(alpha = 0.65f) else BorderSubtle,
+                        color = if (isCurrent) Color.White.copy(alpha = 0.30f) else BorderSubtle,
                         shape = RoundedCornerShape(18.dp)
                     )
                     .clickable { onTrackClick(track) }
@@ -917,7 +929,8 @@ fun TrackList(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(13.dp))
-                        .background(Brush.linearGradient(gradient)),
+                        .background(Brush.linearGradient(gradient))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(13.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(initial, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -928,7 +941,7 @@ fun TrackList(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
-                        color = if (isCurrent) Color(0xFF9E8CFF) else Color.White,
+                        color = if (isCurrent) GlassHighlightText else Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -981,7 +994,8 @@ fun PlaylistCard(title: String, subtitle: String, gradient: List<Color>, onClick
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(Brush.linearGradient(gradient)),
+                .background(Brush.linearGradient(gradient))
+                .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(13.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = Color.White)
@@ -1004,8 +1018,15 @@ fun MiniPlayerBar(track: AudioTrack, isPlaying: Boolean, progress: Float, onClic
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xFF151521))
-            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.14f),
+                        BrandCyan.copy(alpha = 0.08f)
+                    )
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
             .clickable { onClick() }
     ) {
         Row(
@@ -1013,15 +1034,19 @@ fun MiniPlayerBar(track: AudioTrack, isPlaying: Boolean, progress: Float, onClic
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(gradient)),
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(gradient))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(track.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Local Audio • Offline File", color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp, maxLines = 1)
+                Text(track.title, color = GlassHighlightText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Local Audio • Offline File", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, maxLines = 1)
             }
             Box(
                 modifier = Modifier.size(40.dp).clip(CircleShape).background(Brush.linearGradient(listOf(BrandPurple, BrandCyan))).clickable { onPlayPause() },
