@@ -1,15 +1,23 @@
 package com.yasirango.pulseplay
 
+import android.Manifest
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,10 +33,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.delay
 import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
@@ -41,10 +58,114 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PulsePlayApp() {
-    var isPlaying by remember { mutableStateOf(true) }
-    var progress by remember { mutableFloatStateOf(0.38f) }
+    val context = LocalContext.current
+
+    val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, audioPermission) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    var tracks by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
+    var currentTrackIndex by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var showLibrary by remember { mutableStateOf(false) }
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+    }
+
+    // Ask for permission on first launch
+    LaunchedEffect(Unit) {
+        if (!hasPermission) {
+            permissionLauncher.launch(audioPermission)
+        }
+    }
+
+    // Scan local audio files when permission is granted
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            tracks = AudioScanner.getLocalTracks(context)
+        }
+    }
+
+    // Connect to Media3 PlaybackService
+    DisposableEffect(context) {
+        val sessionToken = SessionToken(
+            context,
+            ComponentName(context, PlaybackService::class.java)
+        )
+        val controllerFuture = MediaController.Builder(context, sessionToken).buildAsync()
+        controllerFuture.addListener({
+            val controller = controllerFuture.get()
+            mediaController = controller
+
+            controller.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    currentTrackIndex = controller.currentMediaItemIndex
+                    durationMs = controller.duration.coerceAtLeast(0L)
+                }
+            })
+        }, MoreExecutors.directExecutor())
+
+        onDispose {
+            MediaController.releaseFuture(controllerFuture)
+        }
+    }
+
+    // Load scanned tracks into ExoPlayer playlist
+    LaunchedEffect(tracks, mediaController) {
+        val controller = mediaController ?: return@LaunchedEffect
+        if (tracks.isNotEmpty() && controller.mediaItemCount == 0) {
+            val mediaItems = tracks.map { track ->
+                MediaItem.Builder()
+                    .setUri(track.uri)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(track.title)
+                            .setArtist(track.artist)
+                            .build()
+                    )
+                    .build()
+            }
+            controller.setMediaItems(mediaItems)
+            controller.prepare()
+            durationMs = tracks.first().durationMs
+        }
+    }
+
+    // Update timeline progress every 300ms
+    LaunchedEffect(isPlaying, mediaController) {
+        while (true) {
+            mediaController?.let {
+                currentPositionMs = it.currentPosition.coerceAtLeast(0L)
+                if (it.duration > 0) durationMs = it.duration
+            }
+            delay(300)
+        }
+    }
+
+    val currentTrack = tracks.getOrNull(currentTrackIndex)
+    val progress = if (durationMs > 0) (currentPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
     val obsidianBg = Color(0xFF070709)
     val accentCyan = Color(0xFF00E5FF)
@@ -100,7 +221,7 @@ fun PulsePlayApp() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = {},
+                    onClick = { showLibrary = true },
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
@@ -108,7 +229,7 @@ fun PulsePlayApp() {
                         .border(1.dp, glassBorder, CircleShape)
                 ) {
                     Icon(
-                        Icons.Rounded.KeyboardArrowDown,
+                        Icons.Rounded.QueueMusic,
                         contentDescription = "Library",
                         tint = Color.White
                     )
@@ -123,14 +244,20 @@ fun PulsePlayApp() {
                         letterSpacing = 3.sp
                     )
                     Text(
-                        text = "Now Playing",
+                        text = if (tracks.isNotEmpty()) "${tracks.size} Songs Found" else "Now Playing",
                         color = Color.White.copy(alpha = 0.65f),
                         fontSize = 12.sp
                     )
                 }
 
                 IconButton(
-                    onClick = {},
+                    onClick = {
+                        if (!hasPermission) {
+                            permissionLauncher.launch(audioPermission)
+                        } else {
+                            tracks = AudioScanner.getLocalTracks(context)
+                        }
+                    },
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
@@ -138,8 +265,8 @@ fun PulsePlayApp() {
                         .border(1.dp, glassBorder, CircleShape)
                 ) {
                     Icon(
-                        Icons.Rounded.GraphicEq,
-                        contentDescription = "Equalizer",
+                        Icons.Rounded.Refresh,
+                        contentDescription = "Rescan",
                         tint = Color.White
                     )
                 }
@@ -154,19 +281,13 @@ fun PulsePlayApp() {
                     .clip(RoundedCornerShape(32.dp))
                     .background(
                         Brush.linearGradient(
-                            listOf(
-                                Color(0xFF1A1B2E),
-                                Color(0xFF0E0F1A)
-                            )
+                            listOf(Color(0xFF1A1B2E), Color(0xFF0E0F1A))
                         )
                     )
                     .border(
                         1.dp,
                         Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.25f),
-                                Color.White.copy(alpha = 0.04f)
-                            )
+                            listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.04f))
                         ),
                         RoundedCornerShape(32.dp)
                     ),
@@ -203,36 +324,42 @@ fun PulsePlayApp() {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Midnight Echoes",
+                        text = currentTrack?.title ?: if (hasPermission) "No Songs Found" else "Grant Audio Permission",
                         color = Color.White,
-                        fontSize = 24.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "PulsePlay • Offline Hi-Res",
+                        text = currentTrack?.artist ?: "Tap Library to browse your music",
                         color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 14.sp
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                IconButton(onClick = {}) {
+                IconButton(onClick = { showLibrary = true }) {
                     Icon(
-                        Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        Icons.Rounded.LibraryMusic,
+                        contentDescription = "Open Library",
                         tint = Color.White.copy(alpha = 0.8f)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Progress Slider
             Slider(
                 value = progress,
-                onValueChange = { progress = it },
+                onValueChange = { newValue ->
+                    val seekMs = (newValue * durationMs).toLong()
+                    currentPositionMs = seekMs
+                    mediaController?.seekTo(seekMs)
+                },
                 colors = SliderDefaults.colors(
                     thumbColor = Color.White,
                     activeTrackColor = accentCyan,
@@ -243,8 +370,8 @@ fun PulsePlayApp() {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("1:24", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
-                Text("3:42", color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+                Text(formatTime(currentPositionMs), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+                Text(formatTime(durationMs), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
             }
 
             Spacer(modifier = Modifier.weight(1f))
@@ -264,13 +391,19 @@ fun PulsePlayApp() {
                     Icons.Rounded.Shuffle,
                     contentDescription = "Shuffle",
                     tint = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable {
+                            mediaController?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+                        }
                 )
                 Icon(
                     Icons.Rounded.SkipPrevious,
                     contentDescription = "Previous",
                     tint = Color.White,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clickable { mediaController?.seekToPreviousMediaItem() }
                 )
 
                 // Play / Pause Button
@@ -278,10 +411,12 @@ fun PulsePlayApp() {
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(accentCyan, accentViolet))
-                        )
-                        .clickable { isPlaying = !isPlaying },
+                        .background(Brush.linearGradient(listOf(accentCyan, accentViolet)))
+                        .clickable {
+                            mediaController?.let {
+                                if (it.isPlaying) it.pause() else it.play()
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -296,17 +431,117 @@ fun PulsePlayApp() {
                     Icons.Rounded.SkipNext,
                     contentDescription = "Next",
                     tint = Color.White,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clickable { mediaController?.seekToNextMediaItem() }
                 )
                 Icon(
                     Icons.Rounded.Repeat,
                     contentDescription = "Repeat",
                     tint = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable {
+                            mediaController?.let {
+                                it.repeatMode = if (it.repeatMode == Player.REPEAT_MODE_ALL) {
+                                    Player.REPEAT_MODE_ONE
+                                } else {
+                                    Player.REPEAT_MODE_ALL
+                                }
+                            }
+                        }
                 )
             }
         }
+
+        // Library Bottom Sheet
+        if (showLibrary) {
+            ModalBottomSheet(
+                onDismissRequest = { showLibrary = false },
+                containerColor = Color(0xFF0E0F14),
+                contentColor = Color.White
+            ) {
+                Text(
+                    text = "Your Library (${tracks.size})",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+                if (tracks.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (hasPermission) "No music files found on device." else "Please allow audio permission to load songs.",
+                            color = Color.White.copy(alpha = 0.6f)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                    ) {
+                        itemsIndexed(tracks) { index, track ->
+                            val isCurrent = index == currentTrackIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        currentTrackIndex = index
+                                        mediaController?.seekTo(index, 0L)
+                                        mediaController?.play()
+                                        showLibrary = false
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (isCurrent && isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = if (isCurrent) accentCyan else Color.White.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        color = if (isCurrent) accentCyan else Color.White,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        color = Color.White.copy(alpha = 0.55f),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = formatTime(track.durationMs),
+                                    color = Color.White.copy(alpha = 0.45f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
     }
+}
+
+private fun formatTime(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "%d:%02d".format(minutes, seconds)
 }
 
 @Composable
