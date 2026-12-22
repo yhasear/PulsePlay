@@ -139,6 +139,9 @@ fun PulsePlayApp() {
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var playlistToRename by remember { mutableStateOf<String?>(null) }
+    var renamePlaylistInput by remember { mutableStateOf("") }
+    var playlistToDelete by remember { mutableStateOf<String?>(null) }
 
     // Sleep Timer state (in seconds remaining)
     var sleepTimerRemainingSec by remember { mutableIntStateOf(0) }
@@ -618,7 +621,14 @@ fun PulsePlayApp() {
                                         title = entry.key,
                                         subtitle = "${entry.value.size} songs",
                                         gradient = TileGradients[idx % TileGradients.size],
-                                        onClick = { selectedPlaylist = entry.key }
+                                        onClick = { selectedPlaylist = entry.key },
+                                        onEdit = {
+                                            playlistToRename = entry.key
+                                            renamePlaylistInput = entry.key
+                                        },
+                                        onDelete = {
+                                            playlistToDelete = entry.key
+                                        }
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
                                 }
@@ -950,6 +960,74 @@ fun PulsePlayApp() {
                 }
             )
         }
+
+        // Rename Playlist Dialog
+        if (playlistToRename != null) {
+            AlertDialog(
+                onDismissRequest = { playlistToRename = null },
+                containerColor = Color(0xFF151521),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                title = { Text("Rename Playlist") },
+                text = {
+                    OutlinedTextField(
+                        value = renamePlaylistInput,
+                        onValueChange = { renamePlaylistInput = it },
+                        placeholder = { Text("Playlist name") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val oldName = playlistToRename!!
+                        val newName = renamePlaylistInput.trim()
+                        if (newName.isNotEmpty() && newName != oldName) {
+                            val tracksInPlaylist = playlists[oldName] ?: emptySet()
+                            playlists = playlists.toMutableMap().apply {
+                                remove(oldName)
+                                this[newName] = tracksInPlaylist
+                            }
+                            if (selectedPlaylist == oldName) selectedPlaylist = newName
+                        }
+                        playlistToRename = null
+                    }) {
+                        Text("Save", color = BrandCyan)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { playlistToRename = null }) {
+                        Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                    }
+                }
+            )
+        }
+
+        // Delete Playlist Confirmation Dialog
+        if (playlistToDelete != null) {
+            AlertDialog(
+                onDismissRequest = { playlistToDelete = null },
+                containerColor = Color(0xFF151521),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                title = { Text("Delete Playlist") },
+                text = { Text("Delete \"${playlistToDelete}\"? Your songs will stay in your library.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val name = playlistToDelete!!
+                        playlists = playlists.toMutableMap().apply { remove(name) }
+                        if (selectedPlaylist == name) selectedPlaylist = null
+                        playlistToDelete = null
+                    }) {
+                        Text("Delete", color = AccentPink)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { playlistToDelete = null }) {
+                        Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -1054,7 +1132,14 @@ fun TrackList(
 }
 
 @Composable
-fun PlaylistCard(title: String, subtitle: String, gradient: List<Color>, onClick: () -> Unit) {
+fun PlaylistCard(
+    title: String,
+    subtitle: String,
+    gradient: List<Color>,
+    onClick: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1062,7 +1147,7 @@ fun PlaylistCard(title: String, subtitle: String, gradient: List<Color>, onClick
             .background(CardDark)
             .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
             .clickable { onClick() }
-            .padding(14.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1075,9 +1160,25 @@ fun PlaylistCard(title: String, subtitle: String, gradient: List<Color>, onClick
             Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = Color.White)
         }
         Spacer(modifier = Modifier.width(14.dp))
-        Column {
-            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
+        }
+        IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+            Icon(
+                Icons.Rounded.Edit,
+                contentDescription = "Rename Playlist",
+                tint = Color.White.copy(alpha = 0.65f),
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            Icon(
+                Icons.Outlined.Delete,
+                contentDescription = "Delete Playlist",
+                tint = Color.White.copy(alpha = 0.55f),
+                modifier = Modifier.size(19.dp)
+            )
         }
     }
 }
