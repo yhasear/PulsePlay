@@ -1,4 +1,4 @@
-name: Build PulsePlay APK
+name: Build PulsePlay Release APK
 
 on:
   push:
@@ -24,11 +24,25 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - name: Decode Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > $RUNNER_TEMP/pulseplay-release.jks
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/pulseplay-release.jks" >> $GITHUB_ENV
 
-      - name: Upload APK Artifact
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease
+
+      - name: Rename Release APK
+        run: cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/PulsePlay-v1.0.0-release.apk
+
+      - name: Upload Signed Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: PulsePlay-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: PulsePlay-v1.0.0-release
+          path: app/build/outputs/apk/release/PulsePlay-v1.0.0-release.apk
