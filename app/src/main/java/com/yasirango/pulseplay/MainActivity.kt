@@ -75,6 +75,13 @@ enum class AppTab(val label: String, val icon: ImageVector) {
     EQUALIZER("Equalizer", Icons.Rounded.Tune)
 }
 
+enum class SortMode(val label: String) {
+    NAME_ASC("Name (A–Z)"),
+    NAME_DESC("Name (Z–A)"),
+    NEWEST("Newest"),
+    OLDEST("Oldest")
+}
+
 private val BgObsidian = Color(0xFF0A0A0F)
 private val CardDark = Color(0xFF12121A)
 private val BorderSubtle = Color.White.copy(alpha = 0.08f)
@@ -85,13 +92,14 @@ private val WarmOrange = Color(0xFFFF981A)
 private val WarmPink = Color(0xFFFA4E88)
 private val GlassHighlightText = Color(0xFF7CEEF7)
 
+// Original vibrant PulsePlay gradients
 private val TileGradients = listOf(
-    listOf(Color(0xFF28D8E6).copy(alpha = 0.28f), Color(0xFF0077B6).copy(alpha = 0.28f)), // Aqua glass
-    listOf(Color(0xFF7B61FF).copy(alpha = 0.30f), Color(0xFF4EA8DE).copy(alpha = 0.28f)), // Ice indigo
-    listOf(Color(0xFF2EC4B6).copy(alpha = 0.28f), Color(0xFF0B3C5D).copy(alpha = 0.32f)), // Deep teal glass
-    listOf(Color(0xFFFFFFFF).copy(alpha = 0.16f), Color(0xFF90E0EF).copy(alpha = 0.18f)), // Clear frosted glass
-    listOf(Color(0xFFFF981A).copy(alpha = 0.28f), Color(0xFFFA4E88).copy(alpha = 0.26f)), // Warm rose glass
-    listOf(Color(0xFFC77DFF).copy(alpha = 0.28f), Color(0xFF5E60CE).copy(alpha = 0.28f))  // Mist violet
+    listOf(Color(0xFFFF981A), Color(0xFFFA4E88)), // Orange-Pink
+    listOf(Color(0xFF5E60CE), Color(0xFF4EA8DE)), // Blue-Indigo
+    listOf(Color(0xFFC77DFF), Color(0xFF7B2CBF)), // Purple
+    listOf(Color(0xFF2EC4B6), Color(0xFF009688)), // Teal
+    listOf(Color(0xFF6C63FF), Color(0xFF3A86FF)), // Bright Blue-Purple
+    listOf(Color(0xFF56CFE1), Color(0xFF5E60CE))  // Cyan-Purple
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -119,6 +127,9 @@ fun PulsePlayApp() {
     var selectedPlaylist by remember { mutableStateOf<String?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(SortMode.NAME_ASC) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
     var currentTab by remember { mutableStateOf(AppTab.SONGS) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
@@ -360,11 +371,21 @@ fun PulsePlayApp() {
             Box(modifier = Modifier.weight(1f)) {
                 when (currentTab) {
                     AppTab.SONGS -> {
-                        val filtered = visibleTracks.filter {
-                            searchQuery.isBlank() ||
-                                it.title.contains(searchQuery, ignoreCase = true) ||
-                                it.artist.contains(searchQuery, ignoreCase = true)
-                        }
+                        val filtered = visibleTracks
+                            .filter {
+                                searchQuery.isBlank() ||
+                                    it.title.contains(searchQuery, ignoreCase = true) ||
+                                    it.artist.contains(searchQuery, ignoreCase = true)
+                            }
+                            .let { list ->
+                                when (sortMode) {
+                                    SortMode.NAME_ASC -> list.sortedBy { it.title.lowercase() }
+                                    SortMode.NAME_DESC -> list.sortedByDescending { it.title.lowercase() }
+                                    SortMode.NEWEST -> list.sortedByDescending { it.id }
+                                    SortMode.OLDEST -> list.sortedBy { it.id }
+                                }
+                            }
+
                         Column(modifier = Modifier.fillMaxSize()) {
                             Row(
                                 modifier = Modifier
@@ -412,20 +433,75 @@ fun PulsePlayApp() {
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 1.sp
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.White.copy(alpha = 0.08f))
-                                        .clickable {
-                                            if (visibleTracks.isNotEmpty()) {
-                                                currentTrackIndex = 0
-                                                mediaController?.seekTo(0, 0L)
-                                                mediaController?.play()
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Color.White.copy(alpha = 0.08f))
+                                                .clickable { showSortMenu = true }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    Icons.Rounded.Sort,
+                                                    contentDescription = "Sort",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    sortMode.label,
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
                                             }
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Play All", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+
+                                        DropdownMenu(
+                                            expanded = showSortMenu,
+                                            onDismissRequest = { showSortMenu = false },
+                                            modifier = Modifier.background(Color(0xFF151521))
+                                        ) {
+                                            SortMode.entries.forEach { mode ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            mode.label,
+                                                            color = if (mode == sortMode) BrandCyan else Color.White,
+                                                            fontWeight = if (mode == sortMode) FontWeight.SemiBold else FontWeight.Normal
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        sortMode = mode
+                                                        showSortMenu = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.White.copy(alpha = 0.08f))
+                                            .clickable {
+                                                if (filtered.isNotEmpty()) {
+                                                    val idx = visibleTracks.indexOfFirst { it.id == filtered.first().id }.coerceAtLeast(0)
+                                                    currentTrackIndex = idx
+                                                    mediaController?.seekTo(idx, 0L)
+                                                    mediaController?.play()
+                                                }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Play All", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
 
@@ -929,8 +1005,7 @@ fun TrackList(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(13.dp))
-                        .background(Brush.linearGradient(gradient))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(13.dp)),
+                        .background(Brush.linearGradient(gradient)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(initial, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -994,8 +1069,7 @@ fun PlaylistCard(title: String, subtitle: String, gradient: List<Color>, onClick
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(Brush.linearGradient(gradient))
-                .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(13.dp)),
+                .background(Brush.linearGradient(gradient)),
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = Color.White)
@@ -1037,8 +1111,7 @@ fun MiniPlayerBar(track: AudioTrack, isPlaying: Boolean, progress: Float, onClic
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(gradient))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(12.dp)),
+                    .background(Brush.linearGradient(gradient)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
